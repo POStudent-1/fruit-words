@@ -1,74 +1,109 @@
-// Fundamentals Pipeline — starter script
-// Delete whichever branch (Teachable Machine / Roboflow) you are not using.
-
-const startBtn = document.getElementById("start-btn");
-const labelContainer = document.getElementById("label-container");
+const actionBtn = document.getElementById("action-btn");
+const statusMessage = document.getElementById("status-message");
+const fruitWord = document.getElementById("fruit-word");
 const webcam = document.getElementById("webcam");
 
-// ---------- OPTION A: Teachable Machine ----------
-// Export via "Export Model > Download my model" (TensorFlow.js tab),
-// unzip, and commit model.json + weights.bin + metadata.json into a
-// /model folder in this repo (see the worksheet for exact steps).
-// Keeping your own copy means your interface doesn't depend on Google's
-// hosting staying up.
 const MODEL_URL = "./model/";
-// Alternative: point at your Teachable Machine hosted shareable link
-// instead of local files, e.g.:
-// const MODEL_URL = "https://teachablemachine.withgoogle.com/models/XXXXXXXXX/";
+const CONFIDENCE_THRESHOLD = 0.75;
+const REQUIRED_FRAMES = 5;
 
-async function initTeachableMachine() {
-  const modelURL = MODEL_URL + "model.json";
-  const metadataURL = MODEL_URL + "metadata.json";
+let model = null;
+let isScanning = false;
+let currentCandidate = "";
+let streakCount = 0;
 
-  const model = await tmImage.load(modelURL, metadataURL);
-  const maxPredictions = model.getTotalClasses();
+function showStatus(text) {
+  fruitWord.textContent = "";
+  fruitWord.classList.add("hidden");
+  statusMessage.textContent = text;
+  statusMessage.classList.remove("hidden");
+}
 
-  const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-  webcam.srcObject = stream;
-  await webcam.play();
+function showFruit(word) {
+  statusMessage.textContent = "";
+  statusMessage.classList.add("hidden");
+  fruitWord.textContent = word;
+  fruitWord.classList.remove("hidden");
+}
 
-  window.requestAnimationFrame(loop);
+function startScanning() {
+  currentCandidate = "";
+  streakCount = 0;
+  isScanning = true;
 
-  async function loop() {
-    const prediction = await model.predict(webcam);
-    labelContainer.innerHTML = prediction
-      .map(p => `${p.className}: ${(p.probability * 100).toFixed(1)}%`)
-      .join("<br>");
-    window.requestAnimationFrame(loop);
+  actionBtn.disabled = true;
+  showStatus("Enséñame una fruta");
+  window.requestAnimationFrame(predictLoop);
+}
+
+async function initApp() {
+  actionBtn.disabled = true;
+
+  try {
+    const modelURL = MODEL_URL + "model.json";
+    const metadataURL = MODEL_URL + "metadata.json";
+    model = await tmImage.load(modelURL, metadataURL);
+
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "environment" },
+      audio: false
+    });
+
+    webcam.srcObject = stream;
+    await webcam.play();
+
+    startScanning();
+  } catch (error) {
+    showStatus("La cámara no funciona. Pide ayuda a un adulto.");
   }
 }
 
-// ---------- OPTION B: Roboflow ----------
-// NEVER hardcode your API key here. Prompt for it client-side, or read it
-// from a config.js file that is listed in .gitignore.
-const ROBOFLOW_MODEL_ENDPOINT = "https://detect.roboflow.com/YOUR_PROJECT/YOUR_VERSION";
+async function predictLoop() {
+  if (!isScanning || !model) {
+    return;
+  }
 
-async function initRoboflow() {
-  const apiKey = prompt("Enter your Roboflow API key (not stored, session only):");
+  const predictions = await model.predict(webcam);
 
-  const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-  webcam.srcObject = stream;
-  await webcam.play();
+  let topPrediction = predictions[0];
+  for (let i = 1; i < predictions.length; i++) {
+    if (predictions[i].probability > topPrediction.probability) {
+      topPrediction = predictions[i];
+    }
+  }
 
-  setInterval(async () => {
-    const canvas = document.getElementById("output-canvas");
-    canvas.width = webcam.videoWidth;
-    canvas.height = webcam.videoHeight;
-    canvas.getContext("2d").drawImage(webcam, 0, 0);
-    const base64 = canvas.toDataURL("image/jpeg").split(",")[1];
+  const isValidFruit =
+    topPrediction &&
+    topPrediction.className !== "Background" &&
+    topPrediction.probability >= CONFIDENCE_THRESHOLD;
 
-    const res = await fetch(`${ROBOFLOW_MODEL_ENDPOINT}?api_key=${apiKey}`, {
-      method: "POST",
-      body: base64,
-      headers: { "Content-Type": "application/x-www-form-urlencoded" }
-    });
-    const result = await res.json();
-    labelContainer.innerText = JSON.stringify(result.predictions, null, 2);
-  }, 1000);
+  if (isValidFruit) {
+    if (topPrediction.className === currentCandidate) {
+      streakCount += 1;
+    } else {
+      currentCandidate = topPrediction.className;
+      streakCount = 1;
+    }
+
+    if (streakCount >= REQUIRED_FRAMES) {
+      isScanning = false;
+      showFruit(currentCandidate);
+      actionBtn.textContent = "Otra fruta";
+      actionBtn.disabled = false;
+      return;
+    }
+  } else {
+    currentCandidate = "";
+    streakCount = 0;
+  }
+
+  window.requestAnimationFrame(predictLoop);
 }
 
-startBtn.addEventListener("click", () => {
-  // Call whichever function matches your pipeline:
-  initTeachableMachine();
-  // initRoboflow();
+actionBtn.addEventListener("click", () => {
+  if (!model) {
+    initApp();
+  } else if (!isScanning) {
+    startScanning();
+  }
 });
